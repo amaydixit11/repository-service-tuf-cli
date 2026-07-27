@@ -152,9 +152,9 @@ def update(
     _configure_root_keys_prompt(root)
 
     ###########################################################################
-    # Configure Online Key
-    console.print(Markdown("## Online Key"))
-    _configure_online_key_prompt(root)
+    # Configure Online Keys
+    console.print(Markdown("## Online Keys"))
+    _configure_online_key_prompt(root, manage_collection=True)
 
     ###########################################################################
     # Bump version

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import click
 from rich.markdown import Markdown
@@ -16,7 +16,10 @@ from rich.markdown import Markdown
 # https://rich.readthedocs.io/en/stable/console.html#capturing-output
 from repository_service_tuf.cli import console
 from repository_service_tuf.cli.admin.delegations import delegations
-from repository_service_tuf.cli.admin.helpers import _configure_delegations
+from repository_service_tuf.cli.admin.helpers import (
+    OnlineKeyInfo,
+    _configure_delegations,
+)
 from repository_service_tuf.helpers.api_client import (
     URL,
     Methods,
@@ -55,6 +58,40 @@ def _get_pending_roles(settings: Any) -> Dict[str, Dict[str, Any]]:
     return _parse_pending_data(response.json())
 
 
+def _get_online_key_catalog(settings: Any) -> List[OnlineKeyInfo]:
+    """Fetch the active, trusted online-key catalogue from API config."""
+    response = request_server(
+        settings.SERVER,
+        URL.CONFIG.value,
+        Methods.GET,
+        headers=settings.HEADERS,
+    )
+    if response.status_code != 200:
+        raise click.ClickException(
+            "Failed to retrieve online keys from RSTUF config: "
+            f"{response.text}"
+        )
+
+    try:
+        data = response.json()["data"]
+        raw_keys = data["online_keys"]
+        if not isinstance(raw_keys, list):
+            raise ValueError("online_keys is not a list")
+        online_keys = [OnlineKeyInfo.from_api(key) for key in raw_keys]
+    except (KeyError, TypeError, ValueError) as e:
+        raise click.ClickException(
+            "The API config response does not contain a valid online_keys "
+            "catalogue. Upgrade the API before selecting role-specific keys."
+        ) from e
+
+    keyids = [key.keyid for key in online_keys]
+    if len(keyids) != len(set(keyids)):
+        raise click.ClickException(
+            "The API config response contains duplicate online keyids."
+        )
+    return online_keys
+
+
 DEFAULT_PATH = "delegations-new.json"
 
 
@@ -86,9 +123,9 @@ def new(
     Perform creation of new Targets (delegation) metadata.
 
     * If `--out [FILENAME]` is passed, result is written to local FILENAME
-    (in addition to being sent to API).
+    (in addition to being sent to the API).
 
-    * If `--dry-run` is passed, result is not sent to API.
+    * If `--dry-run` is passed, result is not sent to the API.
     You can still pass `--out [FILENAME]` to store the result locally.
     """
     console.print("\n", Markdown("# New Targets Metadata Tool"))
@@ -102,11 +139,16 @@ def new(
             "'--dry-run' needed"
         )
 
-    delegations = _configure_delegations()
+    online_keys: List[OnlineKeyInfo] = []
+    if settings.get("SERVER") and not dry_run:
+        online_keys = _get_online_key_catalog(settings)
+
+    delegations = _configure_delegations(online_keys)
+    payload = {"delegations": delegations.to_dict()}
 
     if out:
         json.dump(
-            {"delegations": delegations.to_dict()},
+            payload,
             out,  # type: ignore
             indent=2,
         )
@@ -117,7 +159,7 @@ def new(
         task_id = send_payload(
             settings,
             URL.DELEGATIONS.value,
-            {"delegations": delegations.to_dict()},
+            payload,
             "Metadata delegation add accepted.",
             "New Metadata finished.",
         )

@@ -106,6 +106,7 @@ def key_selection() -> lambda *a: str:
             "continue",  # continue
             # selections for input_step4
             "Key PEM File",  # select Online Key type
+            "continue",  # online-key collection manager: continue
             "JimiHendrix's Key",  # select key to sign
             "Key PEM File",  # select Online Key type
             "JanisJoplin's Key",  # select key to sign

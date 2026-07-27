@@ -27,10 +27,13 @@ from repository_service_tuf.cli.admin.helpers import (
     Root,
     Settings,
     _add_root_signatures_prompt,
+    _configure_delegations,
     _configure_delegations_prompt,
     _configure_online_key_prompt,
     _configure_root_keys_prompt,
     _expiry_prompt,
+    _get_online_key_infos,
+    _print_delegation,
     _print_root,
     _settings_prompt,
     _threshold_prompt,
@@ -93,14 +96,34 @@ def ceremony(
     # Performs ceremony steps.
     root = Root()
     ###########################################################################
-    # Configure online role settings
+    # Configure online role settings and select the delegation type. Custom
+    # role details are deferred until the online-key catalogue exists.
     console.print(Markdown("##  Online role settings"))
     bs_settings = _settings_prompt()
-    _configure_delegations_prompt(bs_settings)
+    custom_delegations = _configure_delegations_prompt(
+        bs_settings, defer_custom=True
+    )
 
     console.print(Markdown("##  Root expiry"))
     root_days, root_date = _expiry_prompt("root")
     root.expires = root_date
+
+    ###########################################################################
+    # Configure Root Keys
+    console.print(Markdown("## Root Keys"))
+    root_role = root.get_delegated_role(Root.type)
+    root_role.threshold = _threshold_prompt("root")
+    _configure_root_keys_prompt(root)
+
+    ###########################################################################
+    # Configure Online Keys before collecting custom-role subsets.
+    console.print(Markdown("## Online Keys"))
+    _configure_online_key_prompt(root, manage_collection=True)
+    online_keys = _get_online_key_infos(root)
+
+    if custom_delegations:
+        console.print(Markdown("## Custom Delegations"))
+        bs_settings.delegations = _configure_delegations(online_keys)
 
     # Using BINS or Custom Delegations
     if bs_settings.delegations:
@@ -110,6 +133,8 @@ def ceremony(
         delegations = None
         if bs_settings.bins_expiry and bs_settings.bins_number:
             bins = BinsRole(bs_settings.bins_expiry, bs_settings.bins_number)
+        else:
+            bins = None
 
     roles = Roles(
         Role(root_days),
@@ -121,21 +146,11 @@ def ceremony(
     )
 
     ###########################################################################
-    # Configure Root Keys
-    console.print(Markdown("## Root Keys"))
-    root_role = root.get_delegated_role(Root.type)
-    root_role.threshold = _threshold_prompt("root")
-    _configure_root_keys_prompt(root)
-
-    ###########################################################################
-    # Configure Online Key
-    console.print(Markdown("## Online Key"))
-    _configure_online_key_prompt(root)
-
-    ###########################################################################
     # Review Metadata
     console.print(Markdown("## Review"))
     _print_root(root)
+    if delegations:
+        _print_delegation(delegations, online_keys)
     # TODO: ask to continue? or abort? or start over?
 
     ###########################################################################

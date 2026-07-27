@@ -339,7 +339,6 @@ class TestMetadataUpdate:
             "y",  # Do you want to change the threshold? [y/n] (n)
             "3",  # "Please enter root threshold"
             "JoeCocker's Key",  # Please enter a key name
-            "y",  # Do you want to change the online key? [y/n] (y)
             "New Online Key",  # Please enter a key name
             f"{_PEMS / 'JH.ed25519'}",  # Please enter path to encrypted private key  # noqa
             f"{_PEMS / 'JJ.ecdsa'}",  # Please enter path to encrypted private key  # noqa
@@ -354,7 +353,11 @@ class TestMetadataUpdate:
                 "add",  # remove key
                 "Key PEM File",  # select key type
                 "continue",  # continue
-                "Key PEM File",  # select key type
+                # selection for inputs (online-key collection manager)
+                "remove",  # remove the current online key
+                "Online Key",  # select online key to remove
+                "Key PEM File",  # select new online key type
+                "continue",  # online-key collection manager: continue
                 # selection for inputs (signing root key)
                 "JimiHendrix's Key",  # select key to sign
                 "Key PEM File",  # select key type
