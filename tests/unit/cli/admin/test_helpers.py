@@ -240,11 +240,11 @@ class TestHelpers:
                     f"{_HELPERS}.Prompt.ask", side_effect=prompt_values
                 ):
                     uri, key = helpers._load_online_key_prompt(
-                        fake_root, signer_type.value
+                        fake_root.keys, signer_type.value
                     )
             else:
                 uri, key = helpers._load_online_key_prompt(
-                    fake_root, signer_type.value
+                    fake_root.keys, signer_type.value
                 )
 
         assert uri == expected_uri
@@ -259,7 +259,7 @@ class TestHelpers:
             f"{_HELPERS}._load_key_from_file_prompt", return_value=fake_key
         ):
             uri, key = helpers._load_online_key_prompt(
-                fake_root, helpers.ONLINE_SIGNERS.KEY_PEM
+                fake_root.keys, helpers.ONLINE_SIGNERS.KEY_PEM
             )
 
         assert key is None
@@ -281,7 +281,7 @@ class TestHelpers:
             f"{_HELPERS}._load_key_from_file_prompt", side_effect=exception
         ):
             uri, key = helpers._load_online_key_prompt(
-                fake_root, getattr(helpers.ONLINE_SIGNERS, signer_type)
+                fake_root.keys, getattr(helpers.ONLINE_SIGNERS, signer_type)
             )
 
         assert key is None
@@ -975,3 +975,121 @@ class TestHelpers:
             result = helpers._configure_delegations()
 
         assert "myrole" in result.roles
+
+    def test__configure_delegations_keys_remove_key(self, ed25519_key):
+        # Removing a key drops it from the role and, when no other role
+        # references it, from delegations.keys.
+        other_key = copy.deepcopy(ed25519_key)
+        other_key.keyid = "other_keyid"
+        delegated_role = DelegatedRole(
+            name="testrole",
+            threshold=1,
+            keyids=[ed25519_key.keyid, other_key.keyid],
+            terminating=True,
+            paths=[],
+        )
+        delegations = Delegations(
+            keys={ed25519_key.keyid: ed25519_key, other_key.keyid: other_key},
+            roles={"testrole": delegated_role},
+        )
+        with (
+            patch(f"{_HELPERS}._select", side_effect=["remove", "continue"]),
+            patch(f"{_HELPERS}._select_key", return_value=ed25519_key),
+        ):
+            helpers._configure_delegations_keys(delegated_role, delegations)
+
+        assert delegated_role.keyids == [other_key.keyid]
+        assert ed25519_key.keyid not in delegations.keys
+        assert other_key.keyid in delegations.keys
+
+    def test__configure_delegations_keys_remove_key_shared(self, ed25519_key):
+        # A key still used by another role stays in delegations.keys.
+        other_key = copy.deepcopy(ed25519_key)
+        other_key.keyid = "other_keyid"
+        delegated_role = DelegatedRole(
+            name="testrole",
+            threshold=1,
+            keyids=[ed25519_key.keyid, other_key.keyid],
+            terminating=True,
+            paths=[],
+        )
+        shared_user = DelegatedRole(
+            name="otherrole",
+            threshold=1,
+            keyids=[ed25519_key.keyid],
+            terminating=True,
+            paths=[],
+        )
+        delegations = Delegations(
+            keys={ed25519_key.keyid: ed25519_key, other_key.keyid: other_key},
+            roles={"testrole": delegated_role, "otherrole": shared_user},
+        )
+        with (
+            patch(f"{_HELPERS}._select", side_effect=["remove", "continue"]),
+            patch(f"{_HELPERS}._select_key", return_value=ed25519_key),
+        ):
+            helpers._configure_delegations_keys(delegated_role, delegations)
+
+        assert delegated_role.keyids == [other_key.keyid]
+        assert ed25519_key.keyid in delegations.keys
+
+    def test__add_role_online_key_prompt(self, ed25519_key):
+        # A role online key is declared on the role itself: it lands in
+        # delegations.keys with its signer URI and in the role's keyids.
+        # Root is not involved.
+        delegated_role = DelegatedRole(
+            name="packages",
+            threshold=1,
+            keyids=[],
+            terminating=False,
+            paths=["packages/*"],
+        )
+        delegations = Delegations(keys={}, roles={"packages": delegated_role})
+        with (
+            patch(
+                f"{_HELPERS}._select",
+                return_value=helpers.ONLINE_SIGNERS.KEY_PEM,
+            ),
+            patch(
+                f"{_HELPERS}._load_online_key_prompt",
+                return_value=(f"fn:{ed25519_key.keyid}", ed25519_key),
+            ),
+            patch(f"{_HELPERS}._key_name_prompt", return_value="role-key"),
+        ):
+            helpers._add_role_online_key_prompt(delegated_role, delegations)
+
+        assert delegated_role.keyids == [ed25519_key.keyid]
+        stored = delegations.keys[ed25519_key.keyid]
+        assert stored.unrecognized_fields[helpers.KEY_URI_FIELD] == (
+            f"fn:{ed25519_key.keyid}"
+        )
+        assert stored.unrecognized_fields[helpers.KEY_NAME_FIELD] == "role-key"
+
+    def test__configure_delegations_role_online_key(self, ed25519_key):
+        # The signing menu offers adding a role online key, and choosing it
+        # scopes the new role to that key.
+        with (
+            patch(
+                f"{_HELPERS}._delegated_target_role_name_prompt",
+                return_value="packages",
+            ),
+            patch(f"{_HELPERS}._expiry_prompt", return_value=(30, None)),
+            patch(
+                f"{_HELPERS}._configure_delegations_paths",
+                side_effect=lambda dr: dr,
+            ),
+            patch(
+                f"{_HELPERS}._select",
+                side_effect=[helpers.ROLE_ONLINE_SIGNING, "continue"],
+            ),
+            patch(
+                f"{_HELPERS}._add_role_online_key_prompt",
+                side_effect=lambda dr, dl: dr.keyids.append(
+                    ed25519_key.keyid
+                ),
+            ),
+            patch(f"{_HELPERS}.Confirm.ask", return_value=False),
+        ):
+            result = helpers._configure_delegations()
+
+        assert result.roles["packages"].keyids == [ed25519_key.keyid]

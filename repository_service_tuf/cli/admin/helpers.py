@@ -84,6 +84,7 @@ NESTED_BINS_FIELD = "x-rstuf-num-bins"
 
 DEFAULT_ONLINE_SIGNING = "Online keys (repository defaults)"
 SELECTED_ONLINE_SIGNING = "Online keys (select subset)"
+ROLE_ONLINE_SIGNING = "Add a role online key"
 OFFLINE_SIGNING = "Add offline keys"
 
 # Use locale's appropriate date representation to display the expiry date.
@@ -504,9 +505,13 @@ def _load_key_prompt(
 
 
 def _load_online_key_prompt(
-    root: Root, signer_type: str
+    existing_keys: Dict[str, Key], signer_type: str
 ) -> Tuple[Optional[str], Optional[Key]]:
-    """Prompt and return Key, or None on error or if key is already loaded."""
+    """Prompt for an online key and its signer URI.
+
+    Returns ``(None, None)`` on error or if the key is already among
+    ``existing_keys``.
+    """
     try:
         match signer_type:
             case ONLINE_SIGNERS.KEY_PEM:
@@ -537,7 +542,7 @@ def _load_online_key_prompt(
         return None, None
 
     # Disallow re-adding a key even if it is for a different role.
-    if key.keyid in root.keys:
+    if key.keyid in existing_keys:
         console.print("\nKey already in use.", style="bold red")
         return None, None
 
@@ -699,7 +704,7 @@ def _add_online_key_prompt(root: Root) -> OnlineKeyInfo:
     console.print("\nSelect Online Key type:")
     while True:
         online_key_signer = _select(ONLINE_SIGNERS.values())
-        uri, new_key = _load_online_key_prompt(root, online_key_signer)
+        uri, new_key = _load_online_key_prompt(root.keys, online_key_signer)
         if new_key:
             break
 
@@ -718,6 +723,42 @@ def _add_online_key_prompt(root: Root) -> OnlineKeyInfo:
         console.print(f"Expected private key file name is: '{new_key.keyid}'")
 
     return OnlineKeyInfo.from_key(new_key)
+
+
+def _add_role_online_key_prompt(
+    delegated_role: DelegatedRole, delegations: Delegations
+) -> None:
+    """Add an online key that only this delegated role trusts.
+
+    The key is declared on the role itself (``delegations.keys`` plus the
+    role's ``keyids``), not in root: root declares keys for the top-level
+    roles only. The Worker resolves it through the same signer backends as
+    a repository online key, so the private half must be provisioned there
+    out-of-band.
+    """
+    console.print("\nSelect Online Key type:")
+    while True:
+        online_key_signer = _select(ONLINE_SIGNERS.values())
+        uri, new_key = _load_online_key_prompt(
+            delegations.keys, online_key_signer
+        )
+        if new_key:
+            break
+
+    name = _key_name_prompt(
+        delegations.keys,
+        new_key.unrecognized_fields.get(KEY_NAME_FIELD, new_key.keyid),
+        duplicate=True,
+    )
+    new_key.unrecognized_fields[KEY_NAME_FIELD] = name
+    new_key.unrecognized_fields[KEY_URI_FIELD] = uri
+
+    delegations.keys[new_key.keyid] = new_key
+    delegated_role.keyids.append(new_key.keyid)
+
+    console.print(f"Added role online key '{name}' to {delegated_role.name}")
+    if uri and uri.startswith("fn:"):
+        console.print(f"Expected private key file name is: '{new_key.keyid}'")
 
 
 def _configure_online_key_prompt(
@@ -743,7 +784,9 @@ def _configure_online_key_prompt(
         console.print("\nSelect Online Key type:")
         while True:
             online_key_signer = _select(ONLINE_SIGNERS.values())
-            uri, new_key = _load_online_key_prompt(root, online_key_signer)
+            uri, new_key = _load_online_key_prompt(
+                root.keys, online_key_signer
+            )
             if new_key:
                 break
 
@@ -986,12 +1029,28 @@ def _configure_delegations_keys(
                 console.print(f"Added key '{name}'")
 
             case "remove":
-                # TODO:
-                # 1. List the key (by key name) for the role
-                # 2. Remove the KeyID from delegated role
-                # 3. Remove from delegation roles keys IF not
-                #    used by another role
-                raise NotImplementedError("TODO")
+                role_keys = [
+                    delegations.keys[keyid]
+                    for keyid in delegated_role.keyids
+                    if keyid in delegations.keys
+                ]
+                if not role_keys:
+                    console.print("No keys to remove", style="bold red")
+                    continue
+
+                console.print("\nSelect a key to remove:")
+                key = _select_key(role_keys)
+                name = key.unrecognized_fields.get(KEY_NAME_FIELD, key.keyid)
+                delegated_role.keyids.remove(key.keyid)
+                # Keep the key object while another role still references it.
+                still_used = any(
+                    key.keyid in role.keyids
+                    for role in (delegations.roles or {}).values()
+                    if role.name != delegated_role.name
+                )
+                if not still_used:
+                    del delegations.keys[key.keyid]
+                console.print(f"Removed key '{name}'")
 
 
 def _select_online_key_subset(
@@ -1092,7 +1151,7 @@ def _configure_delegations(
                     signing_options.extend(
                         [DEFAULT_ONLINE_SIGNING, SELECTED_ONLINE_SIGNING]
                     )
-                signing_options.append(OFFLINE_SIGNING)
+                signing_options.extend([ROLE_ONLINE_SIGNING, OFFLINE_SIGNING])
                 signing_method = _select(signing_options)
 
                 if signing_method == SELECTED_ONLINE_SIGNING:
@@ -1102,6 +1161,9 @@ def _configure_delegations(
                     _configure_nested_bins(delegated_role)
                 elif signing_method == DEFAULT_ONLINE_SIGNING:
                     # Empty at the operation boundary means Worker defaults.
+                    _configure_nested_bins(delegated_role)
+                elif signing_method == ROLE_ONLINE_SIGNING:
+                    _add_role_online_key_prompt(delegated_role, delegations)
                     _configure_nested_bins(delegated_role)
                 elif signing_method == "Online Key (use the existing)":
                     # Compatibility with callers/tests using the former label.
@@ -1374,6 +1436,8 @@ def _print_delegation(
                     name = key.unrecognized_fields.get(
                         KEY_NAME_FIELD, key.keyid
                     )
+                    if KEY_URI_FIELD in key.unrecognized_fields:
+                        name = f"{name} (role online key)"
                     key_table.add_row(key.keyid, name, key.scheme)
                 else:
                     key_table.add_row(keyid, "Unknown key", "Unknown")
