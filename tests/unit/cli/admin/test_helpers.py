@@ -1033,6 +1033,43 @@ class TestHelpers:
         assert delegated_role.keyids == [other_key.keyid]
         assert ed25519_key.keyid in delegations.keys
 
+    def test__configure_delegations_keys_add_duplicate_then_remove(
+        self, ed25519_key
+    ):
+        # Regression: loading the same key twice must not append its keyid
+        # twice, otherwise a single removal would leave the role referencing a
+        # keyid whose key object has been deleted (a dangling reference in the
+        # emitted metadata).
+        other_key = copy.deepcopy(ed25519_key)
+        other_key.keyid = "other_keyid"
+        delegated_role = DelegatedRole(
+            name="testrole", threshold=1, keyids=[], terminating=True, paths=[]
+        )
+        delegations = Delegations(keys={}, roles={"testrole": delegated_role})
+        with (
+            # forced add of A (empty), add A again (duplicate), add B,
+            # then remove A, then continue.
+            patch(
+                f"{_HELPERS}._load_key_prompt",
+                side_effect=[ed25519_key, ed25519_key, other_key],
+            ),
+            patch(
+                f"{_HELPERS}._key_name_prompt", side_effect=["a", "a", "b"]
+            ),
+            patch(
+                f"{_HELPERS}._select",
+                side_effect=["add", "add", "remove", "continue"],
+            ),
+            patch(f"{_HELPERS}._select_key", return_value=ed25519_key),
+        ):
+            helpers._configure_delegations_keys(delegated_role, delegations)
+
+        # A was loaded twice but recorded once; removing it leaves only B and
+        # no keyid referencing a deleted key object.
+        assert delegated_role.keyids == [other_key.keyid]
+        assert ed25519_key.keyid not in delegations.keys
+        assert all(kid in delegations.keys for kid in delegated_role.keyids)
+
     def test__add_role_online_key_prompt(self, ed25519_key):
         # A role online key is declared on the role itself: it lands in
         # delegations.keys with its signer URI and in the role's keyids.

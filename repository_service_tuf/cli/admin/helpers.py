@@ -1025,7 +1025,12 @@ def _configure_delegations_keys(
                 )
                 new_key.unrecognized_fields[KEY_NAME_FIELD] = name
                 delegations.keys[new_key.keyid] = new_key
-                delegated_role.keyids.append(new_key.keyid)
+                # A key already assigned to this role must not be appended
+                # again: a duplicate keyid would survive a later single
+                # removal and leave the role referencing a keyid whose key
+                # object has been deleted.
+                if new_key.keyid not in delegated_role.keyids:
+                    delegated_role.keyids.append(new_key.keyid)
                 console.print(f"Added key '{name}'")
 
             case "remove":
@@ -1041,7 +1046,11 @@ def _configure_delegations_keys(
                 console.print("\nSelect a key to remove:")
                 key = _select_key(role_keys)
                 name = key.unrecognized_fields.get(KEY_NAME_FIELD, key.keyid)
-                delegated_role.keyids.remove(key.keyid)
+                # Drop every occurrence so a defensive duplicate can't leave a
+                # keyid referencing a now-deleted key object.
+                delegated_role.keyids = [
+                    kid for kid in delegated_role.keyids if kid != key.keyid
+                ]
                 # Keep the key object while another role still references it.
                 still_used = any(
                     key.keyid in role.keyids
