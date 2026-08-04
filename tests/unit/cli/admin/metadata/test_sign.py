@@ -237,6 +237,72 @@ class TestSign:
             )
         ]
 
+    def test_sign_delegated_targets_role(self, monkeypatch, test_context):
+        # Phase 3 characterization: signing a pending DELEGATED (non-root)
+        # targets role via the offline async-signing flow. Confirms
+        # `metadata sign` selects the delegated role, offers its unsigned
+        # (offline) keyids, and sends the signature under that role's name.
+        from securesystemslib.signer import CryptoSigner
+        from tuf.api.metadata import (
+            DelegatedRole,
+            Delegations,
+            Metadata,
+            Signature,
+            Targets,
+        )
+
+        _SIGN = "repository_service_tuf.cli.admin.metadata.sign"
+        offline_key = CryptoSigner.generate_ed25519().public_key
+        role_name = "logs"
+        delegated = DelegatedRole(
+            name=role_name,
+            keyids=[offline_key.keyid],
+            threshold=1,
+            terminating=True,
+            paths=["logs/*"],
+        )
+        trusted_targets = Metadata(
+            Targets(
+                delegations=Delegations(
+                    keys={offline_key.keyid: offline_key},
+                    roles={role_name: delegated},
+                )
+            )
+        )
+        # The delegation's own (still unsigned) metadata, awaiting an offline
+        # signature from its declared offline key.
+        role_md = Metadata(Targets())
+        pending_roles = {
+            role_name: role_md.to_dict(),
+            "trusted_targets": trusted_targets.to_dict(),
+        }
+        fake_sig = Signature(offline_key.keyid, "abcd")
+
+        monkeypatch.setattr(
+            f"{_SIGN}._get_pending_roles", lambda *a: pending_roles
+        )
+        monkeypatch.setattr(f"{_SIGN}._select_role", lambda *a: role_name)
+        monkeypatch.setattr(f"{_SIGN}._print_targets", lambda *a: None)
+        monkeypatch.setattr(f"{_SIGN}._select_key", lambda keys: keys[0])
+        monkeypatch.setattr(
+            f"{_SIGN}._add_signature_prompt", lambda md, key: fake_sig
+        )
+
+        sign.send_payload = pretend.call_recorder(lambda **kw: "fake-taskid")
+        sign.task_status = pretend.call_recorder(lambda *a: "OK")
+        test_context["settings"].SERVER = "http://localhost:80"
+
+        result = invoke_command(sign.sign, [], [], test_context)
+
+        # The signature is sent under the delegated role's name, signed by its
+        # offline key.
+        assert result.data["role"] == role_name
+        assert result.data["signature"]["keyid"] == offline_key.keyid
+        assert (
+            sign.send_payload.calls[0].kwargs["payload"]["role"] == role_name
+        )
+        assert "Metadata Signed and sent to the API! 🔑" in result.stdout
+
     def test_sign_dry_run_with_server_config_set(
         self,
         monkeypatch,
