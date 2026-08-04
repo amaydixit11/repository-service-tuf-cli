@@ -90,6 +90,7 @@ class TestCeremony:
                 "my rsa key",  # select key to remove
                 "continue",  # continue
                 "Key PEM File",  # select Online Key type
+                "continue",  # online-key collection manager: continue
                 # selections for input_step4
                 "JanisJoplin's Key",  # select key to sign
                 "Key PEM File",  # select Online Key type
