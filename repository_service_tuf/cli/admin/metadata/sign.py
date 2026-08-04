@@ -165,9 +165,20 @@ def sign(
         if targets.signed.delegations.roles is None:
             raise click.ClickException("No roles  in delegations")
 
-        for keyid in targets.signed.delegations.roles[role].keyids:
+        delegated_role = targets.signed.delegations.roles[role]
+        for keyid in delegated_role.keyids:
             if keyid not in role_md.signatures:
                 keys.append(targets.signed.delegations.keys[keyid])
+
+        # Offline roles reach threshold across several manual signing rounds;
+        # show the operator how far along this role is and how many of its
+        # keys are still available to sign.
+        signed_count = len(delegated_role.keyids) - len(keys)
+        console.print(
+            f"\n'{role}': {signed_count} of threshold "
+            f"{delegated_role.threshold} signature(s) present; "
+            f"{len(keys)} key(s) still available to sign."
+        )
 
         key = _select_key(keys)
         signature = _add_signature_prompt(role_md, key)

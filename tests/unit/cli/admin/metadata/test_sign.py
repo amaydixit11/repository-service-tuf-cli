@@ -301,6 +301,8 @@ class TestSign:
         assert (
             sign.send_payload.calls[0].kwargs["payload"]["role"] == role_name
         )
+        # Threshold progress is shown for the offline role.
+        assert "0 of threshold 1 signature(s) present" in result.stdout
         assert "Metadata Signed and sent to the API! 🔑" in result.stdout
 
     def test_sign_dry_run_with_server_config_set(
